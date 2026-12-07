@@ -15,10 +15,10 @@ import torch
 import torch.nn as nn
 from tensorflow import keras
 
-from nodes.birefnet_hswq.models.common import (C3, SPP, SPPF, Bottleneck, BottleneckCSP, C3x, Concat, Conv, CrossConv, DWConv,
+from ...models.common import (C3, SPP, SPPF, Bottleneck, BottleneckCSP, C3x, Concat, Conv, CrossConv, DWConv,
                            DWConvTranspose2d, Focus, autopad)
-from nodes.birefnet_hswq.models.experimental import MixConv2d, attempt_load
-from nodes.birefnet_hswq.models.yolo import Detect, Segment
+from ...models.experimental import MixConv2d, attempt_load
+from ...models.yolo import Detect, Segment
 from utils.activations import SiLU
 from utils.general import LOGGER, make_divisible, print_args
 

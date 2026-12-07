@@ -1,8 +1,8 @@
 import torch
 import torch.nn as nn
-from nodes.birefnet_hswq.models.modules.aspp import ASPP, ASPPDeformable
-from nodes.birefnet_hswq.models.modules.attentions import PSA, SGE
-from nodes.birefnet_hswq.config import Config
+from ...models.modules.aspp import ASPP, ASPPDeformable
+from ...models.modules.attentions import PSA, SGE
+from ...config import Config
 
 
 config = Config()

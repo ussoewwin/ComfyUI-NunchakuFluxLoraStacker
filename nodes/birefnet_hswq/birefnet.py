@@ -4,8 +4,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import torch.nn.functional as F
 from PIL import Image
-from nodes.birefnet_hswq.models.baseline import BiRefNet
-from nodes.birefnet_hswq.config import Config
+from .models.baseline import BiRefNet
+from .config import Config
 from torchvision.transforms.functional import normalize
 import numpy as np
 import folder_paths

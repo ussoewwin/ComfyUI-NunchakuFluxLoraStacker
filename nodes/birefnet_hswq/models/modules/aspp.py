@@ -1,8 +1,8 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from nodes.birefnet_hswq.models.modules.deform_conv import DeformableConv2d
-from nodes.birefnet_hswq.config import Config
+from ...models.modules.deform_conv import DeformableConv2d
+from ...config import Config
 
 
 config = Config()

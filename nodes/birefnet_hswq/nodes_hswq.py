@@ -7,8 +7,8 @@ import folder_paths
 from PIL import Image
 from torchvision.transforms.functional import normalize
 
-from nodes.birefnet_hswq.models.baseline import BiRefNet
-from nodes.birefnet_hswq.config import Config
+from .models.baseline import BiRefNet
+from .config import Config
 
 config = Config()
 

@@ -5,9 +5,9 @@ from PIL import Image
 from torch.utils import data
 from torchvision import transforms
 
-from nodes.birefnet_hswq.preproc import preproc
-from nodes.birefnet_hswq.config import Config
-from nodes.birefnet_hswq.myutils import path_to_image
+from .preproc import preproc
+from .config import Config
+from .myutils import path_to_image
 
 
 Image.MAX_IMAGE_PIXELS = None       # remove DecompressionBombWarning

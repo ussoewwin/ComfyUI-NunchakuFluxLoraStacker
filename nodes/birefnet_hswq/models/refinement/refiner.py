@@ -7,13 +7,13 @@ import torch.nn.functional as F
 from torchvision.models import vgg16, vgg16_bn
 from torchvision.models import resnet50
 
-from nodes.birefnet_hswq.config import Config
-from nodes.birefnet_hswq.dataset import class_labels_TR_sorted
-from nodes.birefnet_hswq.models.backbones.build_backbone import build_backbone
-from nodes.birefnet_hswq.models.modules.decoder_blocks import BasicDecBlk
-from nodes.birefnet_hswq.models.modules.lateral_blocks import BasicLatBlk
-from nodes.birefnet_hswq.models.modules.ing import *
-from nodes.birefnet_hswq.models.refinement.stem_layer import StemLayer
+from ...config import Config
+from ...dataset import class_labels_TR_sorted
+from ...models.backbones.build_backbone import build_backbone
+from ...models.modules.decoder_blocks import BasicDecBlk
+from ...models.modules.lateral_blocks import BasicLatBlk
+from ...models.modules.ing import *
+from ...models.refinement.stem_layer import StemLayer
 
 
 class RefinerPVTInChannels4(nn.Module):
