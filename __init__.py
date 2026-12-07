@@ -39,6 +39,7 @@ from .nodes.controlaltai import NODE_CLASS_MAPPINGS as CONTROLALTAI_NODES, NODE_
 from .nodes.CCSR import NODE_CLASS_MAPPINGS as CCSR_NODES, NODE_DISPLAY_NAME_MAPPINGS as CCSR_NAMES
 from .nodes.resolution_selector import NODE_CLASS_MAPPINGS as RESOLUTION_SELECTOR_NODES, NODE_DISPLAY_NAME_MAPPINGS as RESOLUTION_SELECTOR_NAMES
 from .nodes.everywhere import NODE_CLASS_MAPPINGS as EVERYWHERE_NODES, NODE_DISPLAY_NAME_MAPPINGS as EVERYWHERE_NAMES
+from .nodes.birefnet_hswq import NODE_CLASS_MAPPINGS as BIRENET_NODES, NODE_DISPLAY_NAME_MAPPINGS as BIRENET_NAMES
 
 # Add version to classes
 if NunchakuFluxLoraStack is not None:
@@ -57,6 +58,8 @@ for node_class in CCSR_NODES.values():
     node_class.__version__ = __version__
 for node_class in EVERYWHERE_NODES.values():
     node_class.__version__ = __version__
+for node_class in BIRENET_NODES.values():
+    node_class.__version__ = __version__
 
 # Node mappings
 NODE_CLASS_MAPPINGS = {
@@ -74,6 +77,7 @@ NODE_CLASS_MAPPINGS = {
     **CCSR_NODES,
     **RESOLUTION_SELECTOR_NODES,
     **EVERYWHERE_NODES,
+    **BIRENET_NODES,
 }
 
 # Display name mappings
@@ -92,6 +96,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     **CCSR_NAMES,
     **RESOLUTION_SELECTOR_NAMES,
     **EVERYWHERE_NAMES,
+    **BIRENET_NAMES,
 }
 
 # Register JavaScript extensions
