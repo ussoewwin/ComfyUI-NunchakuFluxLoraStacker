@@ -31,7 +31,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-missing-engines",
         action="store_true",
-        help="do not fail when engine artifacts are missing (they can be downloaded later via install.py)",
+        help="do not fail when engine artifacts are missing (they are downloaded on demand when LoadCCSRModelTensorRT runs)",
     )
     return parser.parse_args(argv)
 
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nNote: Some CCSR TensorRT engine files are not yet present:")
         for name in missing_files:
             print(f" - {name}")
-        print("They can be downloaded automatically via install.py or from:")
+        print("They are downloaded automatically on demand by LoadCCSRModelTensorRT, or from:")
         print("  https://huggingface.co/ussoewwin/CCSR-TensorRT-Engine")
         if args.allow_missing_engines:
             print("(--allow-missing-engines: missing engine files are not treated as a failure)")
