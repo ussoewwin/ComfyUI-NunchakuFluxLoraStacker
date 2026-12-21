@@ -30,8 +30,7 @@ automatically from the same folder.
 > The TensorRT-RTX runtime stack is unified into `requirements.txt`.
 > Engine artifacts (`ccsr_apply_f16io.rtxplan`, `ccsr_trt_aux.safetensors`)
 > are automatically downloaded on demand from Hugging Face when running
-> the **Load CCSR Model (TensorRT)** node (or can be preinstalled using
-> `Install TensorRT CCSR.bat`).
+> the **Load CCSR Model (TensorRT)** node.
 
 ## Nodes
 

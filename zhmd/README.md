@@ -7,7 +7,7 @@
   </tr>
 </table>
 
-本仓库提供 **十三个** ComfyUI 自定义节点：
+本仓库提供 **十二个** ComfyUI 自定义节点：
 
 在 **AMD / ROCm**（以及其他无法导入官方 `nunchaku` 包的环境）下，**面向 Nunchaku FLUX 的功能会被禁用**，本包仍可加载，**其余节点可继续使用**。对 nunchaku 导入做保护、避免因缺少或导入失败而导致整包无法加载——这一思路来自 PR 提案者 **[0xDELUXA](https://github.com/0xDELUXA)**（[PR #6](https://github.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/pull/6)）。
 
@@ -83,30 +83,22 @@
 
 CCSR 超分辨率放大采用 NVIDIA TensorRT-RTX 加速。您可以通过以下任一方式自动配置完整的 TensorRT 运行环境：
 
-- **方法 1（一键批处理文件 — Windows 推荐）**：
-  双击仓库根目录下的 **`Install TensorRT CCSR.bat`**。
-  - 自动定位 ComfyUI 的内置 Python 环境（`python_embeded\python.exe`）、已激活的 virtualenv 或 PATH 中的 Python（可用 `-PythonPath "path\to\python.exe"` 指定）。
-  - 安装前会先验证 PyTorch / CUDA 状态。
-  - 自动安装 `requirements.txt` 中的全部依赖项，并使用 `--no-deps` 安全确保经过验证的 TensorRT 依赖栈（`tensorrt-rtx==1.8.2.18`、`triton-windows`（最新版）、`onnx==1.22.0`、`onnxscript==0.7.1`、`polygraphy==0.53.4`），完全保护 ComfyUI 底层的 PyTorch/CUDA 环境。
-  - 自动从 Hugging Face 下载引擎与辅助权重文件（`ccsr_apply_f16io.rtxplan` 和 `ccsr_trt_aux.safetensors`，共约 2.5 GB）至 `nodes/CCSR/trt_engines/`，支持断点续传、重试与 SHA256 校验。
-  - 自动运行就绪验证（`scripts/verify_install.py`）并将日志记录到 `outputs/install.log`；成功时写入 `.ccsr-trt-installed` 标记。
-  - 可选开关：`-SkipEngine`（仅安装/修复运行时栈，跳过引擎下载）与 `-Repair`（强制重装运行时栈，并对引擎文件进行深度 SHA256 校验，不合格文件自动重新下载）。
-
-- **方法 2（ComfyUI-Manager）**：
-  通过 ComfyUI-Manager 安装或更新本插件时，会自动调用 `install.py` 安装运行时栈并拉取预编译引擎文件。
-
-- **方法 3（手动命令行运行）**：
+- **方法 1（依赖安装）**：
+  在仓库根目录安装运行时栈：
   ```bash
-  python install.py                 # 完整安装：运行时栈 + 引擎文件 + 验证
-  python install.py --skip-engine   # 仅运行时栈（跳过引擎下载）
-  python install.py --repair        # 强制重装运行时栈 + 引擎文件深度校验（SHA256）
+  python -m pip install -r requirements.txt
   ```
-  随时验证安装状态：
+  `requirements.txt` 固定了经过验证的 TensorRT-RTX 依赖栈（`tensorrt-rtx==1.8.2.18`、`triton-windows` / `triton`、`onnx==1.22.0`、`onnxscript==0.7.1`、`polygraphy==0.53.4`）。
+
+- **方法 2（引擎文件按需下载）**：
+  首次运行 **`LoadCCSRModelTensorRT`** 时，缺失的引擎文件（`ccsr_apply_f16io.rtxplan` 与 `ccsr_trt_aux.safetensors`，共约 2.7 GB）会自动从 Hugging Face 流式下载到 `nodes/CCSR/trt_engines/` 并校验 SHA256。也可以从[引擎仓库](https://huggingface.co/ussoewwin/CCSR-ConvRot-INT8-and-TensorRT-Engine)手动放置这两个文件。
+
+- **方法 3（验证）**：
   ```bash
   python scripts/verify_install.py
   ```
 
-> **注意**：CCSR TensorRT 节点需要 NVIDIA RTX GPU。引擎文件只需下载一次至 `nodes/CCSR/trt_engines/`，并按发布时的 SHA256 进行校验；重复运行会复用已验证的文件，中断的下载会自动续传。
+> **注意**：CCSR TensorRT 节点需要 NVIDIA RTX GPU。引擎 `ccsr_apply_f16io.rtxplan` 由 **TensorRT-RTX 1.8.2.18** 序列化，必须与已安装的 `tensorrt-rtx` 运行时版本一致（其他版本会报 `Version tag does not match`，换版本需用该版本重建引擎）。`install.py` 已在 v2.1.4 移除；安装方式为 `requirements.txt` + 上述按需引擎下载。
 
 ## 使用方法
 
@@ -343,7 +335,7 @@ TensorRT 执行路径（纯引擎，无需完整检查点）。ControlNet+UNet �
 | `ccsr_apply_f16io.rtxplan` | `nodes/CCSR/trt_engines/` |
 | `ccsr_trt_aux.safetensors` | `nodes/CCSR/trt_engines/` |
 
-> 自动按需配置：所需的 TensorRT-RTX 依赖栈（`tensorrt-rtx==1.8.2.18`、`triton-windows`、`onnx==1.22.0`、`onnxscript==0.7.1`、`polygraphy==0.53.4`）已统一集成至 `requirements.txt`。运行 `LoadCCSRModelTensorRT` 节点时，缺失的引擎与辅助权重文件（`ccsr_apply_f16io.rtxplan`、`ccsr_trt_aux.safetensors`）会自动从 Hugging Face 按需下载并校验 SHA256，亦可通过 `Install TensorRT CCSR.bat` 预先配置。
+> 自动按需配置：所需的 TensorRT-RTX 依赖栈（`tensorrt-rtx==1.8.2.18`、`triton-windows`、`onnx==1.22.0`、`onnxscript==0.7.1`、`polygraphy==0.53.4`）已统一集成至 `requirements.txt`。运行 `LoadCCSRModelTensorRT` 节点时，缺失的引擎与辅助权重文件（`ccsr_apply_f16io.rtxplan`、`ccsr_trt_aux.safetensors`）会自动从 Hugging Face 按需下载并校验 SHA256。
 
 `steps` 为有效扩散步数：保留了 t_max/t_min 区间设计，但加密了调度采样，使截断区间恰好包含 `steps` 个时间步。
 

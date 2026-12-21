@@ -7,7 +7,7 @@
   </tr>
 </table>
 
-This repository provides **thirteen custom nodes** for ComfyUI:
+This repository provides **twelve custom nodes** for ComfyUI:
 
 On **AMD / ROCm** (and other setups where the official `nunchaku` package cannot import), **Nunchaku FLUX–oriented features stay disabled** so this pack can still load and the **other nodes remain usable**. Guarding nunchaku imports so a missing or failed nunchaku install does not take down the whole pack was the idea of the pull-request author **[0xDELUXA](https://github.com/0xDELUXA)** ([PR #6](https://github.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/pull/6)).
 
@@ -83,30 +83,22 @@ On **AMD / ROCm** (and other setups where the official `nunchaku` package cannot
 
 The CCSR upscaler runs with NVIDIA TensorRT-RTX acceleration. You can install all dependencies and configure the TensorRT acceleration automatically using any of the following methods:
 
-- **Method 1 (One-Click Batch File — Recommended for Windows)**:
-  Double-click **`Install TensorRT CCSR.bat`** in the repository root.
-  - Automatically locates your ComfyUI embedded Python environment (`python_embeded\python.exe`), an active virtualenv, or PATH Python (override with `-PythonPath "path\to\python.exe"`).
-  - Verifies PyTorch / CUDA before installing.
-  - Installs `requirements.txt` and ensures the validated TensorRT-RTX runtime stack (`tensorrt-rtx==1.8.2.18`, `triton-windows` (latest), `onnx==1.22.0`, `onnxscript==0.7.1`, `polygraphy==0.53.4`) using `--no-deps` to preserve your ComfyUI PyTorch/CUDA environment.
-  - Downloads the engine artifacts (`ccsr_apply_f16io.rtxplan` and `ccsr_trt_aux.safetensors`, ~2.5 GB total) from Hugging Face into `nodes/CCSR/trt_engines/`, with resume support, retries and SHA256 verification.
-  - Runs full readiness verification (`scripts/verify_install.py`) and records logs to `outputs/install.log`; a `.ccsr-trt-installed` marker is written on success.
-  - Optional switches: `-SkipEngine` (runtime stack only, no engine download) and `-Repair` (force-reinstall the stack and deep-verify the engine artifacts with SHA256, re-downloading any that fail).
-
-- **Method 2 (ComfyUI-Manager)**:
-  Installing or updating via ComfyUI-Manager automatically triggers `install.py`, which provisions the runtime stack and downloads missing engine files.
-
-- **Method 3 (Manual Command Line)**:
+- **Method 1 (Requirements)**:
+  Install the runtime stack from the repository root:
   ```bash
-  python install.py                 # full install: stack + engine artifacts + verify
-  python install.py --skip-engine   # runtime stack only (no engine download)
-  python install.py --repair        # force-reinstall the stack + deep-verify engines (SHA256)
+  python -m pip install -r requirements.txt
   ```
-  To verify your installation at any time:
+  `requirements.txt` pins the validated TensorRT-RTX stack (`tensorrt-rtx==1.8.2.18`, `triton-windows` / `triton`, `onnx==1.22.0`, `onnxscript==0.7.1`, `polygraphy==0.53.4`).
+
+- **Method 2 (Engine artifacts on demand)**:
+  The first time **`LoadCCSRModelTensorRT`** runs, the missing engine files (`ccsr_apply_f16io.rtxplan` and `ccsr_trt_aux.safetensors`, ~2.7 GB total) are automatically streamed from Hugging Face into `nodes/CCSR/trt_engines/` with SHA256 verification. You can also place the two files there manually from the [engine repo](https://huggingface.co/ussoewwin/CCSR-ConvRot-INT8-and-TensorRT-Engine).
+
+- **Method 3 (Verify)**:
   ```bash
   python scripts/verify_install.py
   ```
 
-> **Notes**: the CCSR TensorRT nodes require an NVIDIA RTX GPU. Engine artifacts are downloaded once into `nodes/CCSR/trt_engines/` and verified against their published SHA256 checksums; repeated runs reuse the verified files and resume any interrupted download.
+> **Notes**: the CCSR TensorRT nodes require an NVIDIA RTX GPU. The engine `ccsr_apply_f16io.rtxplan` is serialized with **TensorRT-RTX 1.8.2.18** and must match the installed `tensorrt-rtx` runtime (another runtime version rejects it with `Version tag does not match`; rebuild the engine with that version if you need a different runtime). `install.py` was removed in v2.1.4; installation is `requirements.txt` + the on-demand engine download above.
 
 ## Usage
 
@@ -328,7 +320,7 @@ The CCSR code here originates from **[kijai/ComfyUI-CCSR](https://github.com/kij
 After the merge the integration went further:
 
 - **fp16 checkpoint support** (Hugging Face `real-world_ccsr-fp16.safetensors`) was added and validated, then the whole CCSR pipeline (tiled VAE encode/decode, ControlNet conditioning, UNet denoise) was verified end-to-end inside this pack.
-- The **apply-model (ControlNet + UNet) was exported to ONNX** with static shapes (fixed 64x64 latent = 512 px tile, empty-text context `(1,2,1024)`), converted to **fp16 I/O**, and built into a **TensorRT-RTX engine** (`ccsr_apply_f16io.rtxplan`). The engine runs the whole conditional denoise on the GPU without leaving the graph between ControlNet and UNet (~1.4x vs fp16 PyTorch).
+- The **apply-model (ControlNet + UNet) was exported to ONNX** with static shapes (fixed 64x64 latent = 512 px tile, empty-text context `(1,2,1024)`), converted to **fp16 I/O**, and built into a **TensorRT-RTX 1.8.2.18 engine** (`ccsr_apply_f16io.rtxplan`). The engine runs the whole conditional denoise on the GPU without leaving the graph between ControlNet and UNet (~1.4x vs fp16 PyTorch).
 - The remaining non-engine parts (VAE + cond_encoder) were packaged as **aux weights** (`ccsr_trt_aux.safetensors`) so the TRT loader needs **no full checkpoint**.
 - **ConvRot INT8** quantization of the UNet/ControlNet was added for the PyTorch path, but since TensorRT turned out both **faster and lighter** than fp16 or INT8 PyTorch inference, the PyTorch nodes were **removed** - this pack now ships the **TensorRT-only** CCSR path (`LoadCCSRModelTensorRT`, `CCSR_Upscale_TRT`).
 
@@ -345,7 +337,7 @@ TensorRT execution path (engine-only, no full checkpoint required). The ControlN
 | `ccsr_apply_f16io.rtxplan` | `nodes/CCSR/trt_engines/` |
 | `ccsr_trt_aux.safetensors` | `nodes/CCSR/trt_engines/` |
 
-> Automatic on-demand setup: The required TensorRT-RTX stack (`tensorrt-rtx==1.8.2.18`, `triton-windows`, `onnx==1.22.0`, `onnxscript==0.7.1`, `polygraphy==0.53.4`) is unified into `requirements.txt`. Missing engine files (`ccsr_apply_f16io.rtxplan`, `ccsr_trt_aux.safetensors`) are automatically downloaded from Hugging Face on demand with SHA256 verification when running the `LoadCCSRModelTensorRT` node, or can be installed via `Install TensorRT CCSR.bat`.
+> Automatic on-demand setup: The required TensorRT-RTX stack (`tensorrt-rtx==1.8.2.18`, `triton-windows`, `onnx==1.22.0`, `onnxscript==0.7.1`, `polygraphy==0.53.4`) is unified into `requirements.txt`. Missing engine files (`ccsr_apply_f16io.rtxplan`, `ccsr_trt_aux.safetensors`) are automatically downloaded from Hugging Face on demand with SHA256 verification when running the `LoadCCSRModelTensorRT` node.
 
 `steps` is the effective diffusion step count: the t_max/t_min band design is preserved while the schedule is densified so the truncated range contains exactly `steps` timesteps.
 
