@@ -7,7 +7,7 @@ A standalone ComfyUI custom node for Nunchaku FLUX LoRA Stacking.
 import logging
 
 # Version information
-__version__ = "2.1.6"
+__version__ = "2.1.7"
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
