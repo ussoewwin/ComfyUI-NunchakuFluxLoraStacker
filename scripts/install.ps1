@@ -53,12 +53,12 @@ function Find-ComfyPython {
     return $null
 }
 
-# TensorRT-RTX runtime stack (mirrors requirements.txt pins)
+# TensorRT-RTX runtime stack (unpinned: always take the latest release)
 $TrtStack = @(
-    @{ Import = 'tensorrt_rtx'; Spec = 'tensorrt-rtx==1.8.2.18'; Min = '1.8.2' },
-    @{ Import = 'onnx';          Spec = 'onnx==1.22.0';            Min = '1.22.0' },
-    @{ Import = 'onnxscript';    Spec = 'onnxscript==0.7.1';       Min = '0.7.1' },
-    @{ Import = 'polygraphy';    Spec = 'polygraphy==0.53.4';      Min = '0.53.4' }
+    @{ Import = 'tensorrt_rtx'; Spec = 'tensorrt-rtx' },
+    @{ Import = 'onnx';          Spec = 'onnx' },
+    @{ Import = 'onnxscript';    Spec = 'onnxscript' },
+    @{ Import = 'polygraphy';    Spec = 'polygraphy' }
 )
 
 try {
@@ -96,25 +96,10 @@ try {
 
     Write-Step ('Ensuring TensorRT-RTX runtime stack' + $(if ($Repair) { ' (repair mode)' } else { '' }))
     foreach ($pkg in $TrtStack) {
-        $currVer = (& $TargetPython -c "import $($pkg.Import) as m; print(getattr(m, '__version__', ''))" 2>$null)
-        $needs = $true
-        if ($LASTEXITCODE -eq 0 -and $currVer) {
-            if (-not $Repair) {
-                try {
-                    $needs = ([version]($currVer -split '[+-]')[0]) -lt ([version]$pkg.Min)
-                } catch {
-                    $needs = $false
-                }
-            }
-        }
-        if ($needs) {
-            Write-Host ("Installing {0} (current: {1})" -f $pkg.Spec, $(if ($currVer) { $currVer } else { 'missing' })) -ForegroundColor Yellow
-            $pipArgs = @($pkg.Spec, '--no-deps')
-            if ($Repair) { $pipArgs += @('--upgrade', '--force-reinstall') }
-            Invoke-TargetPip $pipArgs
-        } else {
-            Write-Host ("{0} is already available ({1})" -f $pkg.Import, $currVer) -ForegroundColor Green
-        }
+        Write-Host ("Ensuring latest {0}" -f $pkg.Spec) -ForegroundColor Yellow
+        $pipArgs = @('--upgrade', $pkg.Spec, '--no-deps')
+        if ($Repair) { $pipArgs += '--force-reinstall' }
+        Invoke-TargetPip $pipArgs
     }
 
     Write-Step 'Final readiness check'

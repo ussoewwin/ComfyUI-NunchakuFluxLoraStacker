@@ -88,7 +88,7 @@ CCSR 超分辨率放大采用 NVIDIA TensorRT-RTX 加速。您可以通过以下
   ```bash
   python -m pip install -r requirements.txt
   ```
-  `requirements.txt` 固定了经过验证的 TensorRT-RTX 依赖栈（`tensorrt-rtx==1.8.2.18`、`triton-windows` / `triton`、`onnx==1.22.0`、`onnxscript==0.7.1`、`polygraphy==0.53.4`）。
+  `requirements.txt` 列出 TensorRT-RTX 依赖栈而不固定版本（`tensorrt-rtx`、`triton-windows` / `triton`、`onnx`、`onnxscript`、`polygraphy`），每次安装都解析最新版本。`Install TensorRT CCSR.bat` 还会对这四个包执行 `pip install --upgrade`。
 
 - **方法 2（引擎文件按需下载）**：
   首次运行 **`LoadCCSRModelTensorRT`** 时，缺失的引擎文件（`ccsr_apply_f16io.rtxplan` 与 `ccsr_trt_aux.safetensors`，共约 2.7 GB）会自动从 Hugging Face 流式下载到 `nodes/CCSR/trt_engines/` 并校验 SHA256。也可以从[引擎仓库](https://huggingface.co/ussoewwin/CCSR-ConvRot-INT8-and-TensorRT-Engine)手动放置这两个文件。
@@ -335,7 +335,7 @@ TensorRT 执行路径（纯引擎，无需完整检查点）。ControlNet+UNet �
 | `ccsr_apply_f16io.rtxplan` | `nodes/CCSR/trt_engines/` |
 | `ccsr_trt_aux.safetensors` | `nodes/CCSR/trt_engines/` |
 
-> 自动按需配置：所需的 TensorRT-RTX 依赖栈（`tensorrt-rtx==1.8.2.18`、`triton-windows`、`onnx==1.22.0`、`onnxscript==0.7.1`、`polygraphy==0.53.4`）已统一集成至 `requirements.txt`。运行 `LoadCCSRModelTensorRT` 节点时，缺失的引擎与辅助权重文件（`ccsr_apply_f16io.rtxplan`、`ccsr_trt_aux.safetensors`）会自动从 Hugging Face 按需下载并校验 SHA256。
+> 自动按需配置：所需的 TensorRT-RTX 依赖栈（`tensorrt-rtx`、`triton-windows`、`onnx`、`onnxscript`、`polygraphy`，不固定版本）已统一集成至 `requirements.txt`。运行 `LoadCCSRModelTensorRT` 节点时，缺失的引擎与辅助权重文件（`ccsr_apply_f16io.rtxplan`、`ccsr_trt_aux.safetensors`）会自动从 Hugging Face 按需下载并校验 SHA256。
 
 `steps` 为有效扩散步数：保留了 t_max/t_min 区间设计，但加密了调度采样，使截断区间恰好包含 `steps` 个时间步。
 
