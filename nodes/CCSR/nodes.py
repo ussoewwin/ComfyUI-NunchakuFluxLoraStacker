@@ -229,8 +229,8 @@ _TRT_ENGINE_DIR = os.path.join(script_directory, "trt_engines")
 
 ENGINE_SPECS = {
     "ccsr_apply_f16io.rtxplan": {
-        "size": 2_485_444_548,
-        "sha256": "c8bbe29106e42676e03648bddb9af0fb3e096e88106617ce0936737ac86fca43",
+        "size": 2_484_912_164,
+        "sha256": "fc81d3bc6ae34eb584718d2131718bed877ef86852d04a01fca90589b7a68ed6",
     },
     "ccsr_trt_aux.safetensors": {
         "size": 235_677_486,
