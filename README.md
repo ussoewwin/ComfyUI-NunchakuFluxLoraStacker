@@ -7,7 +7,7 @@
   </tr>
 </table>
 
-This repository provides **twelve custom nodes** for ComfyUI:
+This repository provides **thirteen custom nodes** for ComfyUI:
 
 On **AMD / ROCm** (and other setups where the official `nunchaku` package cannot import), **Nunchaku FLUX–oriented features stay disabled** so this pack can still load and the **other nodes remain usable**. Guarding nunchaku imports so a missing or failed nunchaku install does not take down the whole pack was the idea of the pull-request author **[0xDELUXA](https://github.com/0xDELUXA)** ([PR #6](https://github.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/pull/6)).
 
@@ -54,6 +54,8 @@ On **AMD / ROCm** (and other setups where the official `nunchaku` package cannot
     <img src="png/Resolution%20Selector.png" width="400">
 
 12. **Use Everywhere** (category **everywhere**) — Integrated port of the Use Everywhere node family (`hswq_AnythingEverywhere`, `hswq_SeedEverywhere`, `hswq_ComboClone`, etc.) with full compatibility for ComfyUI frontend 1.52.7+ (see **[Use Everywhere nodes](#use-everywhere-nodes)** below).
+
+13. **MultiGPU (DisTorch)** — Integrated fork of the MultiGPU/DisTorch2 loader family for distributing `.safetensors`/GGUF models across multiple GPUs (see **[MultiGPU nodes](#multigpu-nodes)** below).
 
 ---
 
@@ -403,6 +405,39 @@ Because the Use Everywhere family contains a large number of nodes, routing modi
 
 ---
 
+## MultiGPU nodes
+
+Multi-GPU model distribution for ComfyUI (DisTorch / DisTorch2): loaders with a `device` parameter so that parts of a model (UNet, CLIP, VAE, ControlNet, ...) can live on other GPUs or system RAM instead of the main compute device. Located under `nodes/multigpu/`. All node ids are namespaced with the **`hswq_`** prefix (e.g. `hswq_DeviceSelectorMultiGPU`, `hswq_UNETLoaderMultiGPU`, `hswq_CheckpointLoaderSimpleDisTorch2MultiGPU`), so this pack can be installed alongside the original `comfyui-multigpu` pack without id collisions.
+
+### Upstream and integration
+
+These nodes originate from **[pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU)** (GPL-3.0, see `nodes/multigpu/LICENSE`; originally created by [Alexander Dzhoganov](https://github.com/AlexanderDzhoganov), maintained by [pollockjj](https://github.com/pollockjj)).
+
+**Why the original is no longer usable:** the upstream repository announced that it **is no longer maintained** and **will be archived on 30 September 2026** ("There will be no further code updates or support from the maintainer"; "future compatibility with ComfyUI, ComfyUI-Manager or other custom nodes is unsupported"). The repository is now archived (last push 2026-09-20) and **no longer supports the latest ComfyUI versions**. To keep the nodes usable on current ComfyUI, and in accordance with the upstream license (**GPL-3.0**), the code was **integrated into this pack** under `nodes/multigpu/` and **development continues here** (same pattern as the Florence-2 and CCSR nodes, see their **Upstream and integration** sections).
+
+Changes made in this integration:
+
+- **Namespaced node ids**: every registered node id is prefixed with `hswq_` (48 nodes), and the display names carry the `[HSWQ]` suffix. This avoids `class_type` collisions with the original `comfyui-multigpu` pack (which registers the same node ids without the prefix).
+- The node documentation under `web/docs/` is renamed to `hswq_<NodeId>.md` to match the node ids.
+- **License**: the vendored code is **GPL-3.0** (`nodes/multigpu/LICENSE`). The pack root remains Apache-2.0; the GPL-3.0 subtree applies to `nodes/multigpu/`.
+
+### Node reference
+
+Detailed node documentation (parameters, inputs/outputs, DisTorch2 allocation modes `bytes` / `ratio` / `fraction`, device selector, GGUF/DisTorch2 loaders, WanVideoWrapper nodes, etc.) is maintained on the upstream repository:
+
+- **Official upstream documentation**: **[pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU)**
+
+The following node families are included (ids in this pack are `hswq_<id>`):
+
+| Family | Nodes |
+|--------|-------|
+| Device selection | `DeviceSelectorMultiGPU` |
+| Standard ComfyUI loaders | `CheckpointLoaderSimple`, `CheckpointLoaderAdvanced`, `UNETLoader`, `VAELoader`, `CLIPLoader`, `DualCLIPLoader`, `TripleCLIPLoader`, `QuadrupleCLIPLoader`, `CLIPVisionLoader`, `ControlNetLoader`, `DiffusersLoader`, `DiffControlNetLoader` (+ each `*DisTorch2` variant) |
+| GGUF loaders | `UnetLoaderGGUF`, `UnetLoaderGGUFAdvanced`, `CLIPLoaderGGUF`, `DualCLIPLoaderGGUF`, `TripleCLIPLoaderGGUF`, `QuadrupleCLIPLoaderGGUF` (+ `DisTorch` and `DisTorch2` variants) |
+| Third-party integrations (registered when the target pack is installed) | LTXVideo, Florence-2, bitsandbytes NF4, x-flux-comfyui, MMAudio, PuLID, WanVideoWrapper, `UNetLoaderLP`, `LoadFluxControlNet` |
+
+---
+
 ## Release History
 
 See [Changelog](md/CHANGELOG.md) for the full release history.
@@ -415,6 +450,7 @@ See [Changelog](md/CHANGELOG.md) for the full release history.
 - ControlAltAI — see **[ControlAltAI nodes](#controlaltai-nodes)** (upstream MIT)
 - CCSR nodes trace to [kijai/ComfyUI-CCSR](https://github.com/kijai/ComfyUI-CCSR); extended here for the latest ComfyUI environment and Python 3.13, then integrated under `nodes/CCSR/` (see **Upstream and integration** above)
 - Use Everywhere nodes trace to [chrisgoringe/cg-use-everywhere](https://github.com/chrisgoringe/cg-use-everywhere) (Apache-2.0); updated here for modern ComfyUI frontend compatibility (1.52.7+) and integrated under `nodes/everywhere/` and `js/everywhere/` (see **[Use Everywhere nodes](#use-everywhere-nodes)** above)
+- MultiGPU nodes trace to [pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU) (GPL-3.0); integrated under `nodes/multigpu/` and continued here after the upstream archive (see **MultiGPU nodes** above)
 
 ## License
 
@@ -424,3 +460,4 @@ See [Changelog](md/CHANGELOG.md) for the full release history.
 - ControlAltAI code under `nodes/controlaltai/` — **MIT License** (see [ControlAltAI nodes](#controlaltai-nodes))
 - CCSR code under `nodes/CCSR/` is derived from [kijai/ComfyUI-CCSR](https://github.com/kijai/ComfyUI-CCSR) (which is based on the original [csslc/CCSR](https://github.com/csslc/CCSR) Apache-2.0 implementation).
 - Use Everywhere code under `nodes/everywhere/` and `js/everywhere/` is derived and ported from [chrisgoringe/cg-use-everywhere](https://github.com/chrisgoringe/cg-use-everywhere) and is licensed under the **Apache-2.0 License**; see `nodes/everywhere/LICENSE` for the full text and copyright notice for that subtree.
+- MultiGPU code under `nodes/multigpu/` is derived from [pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU) and is licensed under the **GPL-3.0 License**; see `nodes/multigpu/LICENSE` for the full text and copyright notice for that subtree.

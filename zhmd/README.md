@@ -7,7 +7,7 @@
   </tr>
 </table>
 
-本仓库提供 **十二个** ComfyUI 自定义节点：
+本仓库提供 **十三个** ComfyUI 自定义节点：
 
 在 **AMD / ROCm**（以及其他无法导入官方 `nunchaku` 包的环境）下，**面向 Nunchaku FLUX 的功能会被禁用**，本包仍可加载，**其余节点可继续使用**。对 nunchaku 导入做保护、避免因缺少或导入失败而导致整包无法加载——这一思路来自 PR 提案者 **[0xDELUXA](https://github.com/0xDELUXA)**（[PR #6](https://github.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/pull/6)）。
 
@@ -54,6 +54,8 @@
     <img src="../png/Resolution%20Selector.png" width="400">
 
 12. **Use Everywhere**（分类 **everywhere**）— Use Everywhere 节点系列的集成移植版本（`hswq_AnythingEverywhere`、`hswq_SeedEverywhere`、`hswq_ComboClone` 等），完全兼容 ComfyUI 前端 1.52.7+（参见下方 **[Use Everywhere 节点](#use-everywhere-节点)**）。
+
+13. **MultiGPU（DisTorch）** — MultiGPU/DisTorch2 加载器家族的集成分支，用于将 `.safetensors`/GGUF 模型分布到多个 GPU（参见下方 **[MultiGPU 节点](#multigpu-节点)**）。
 
 ---
 
@@ -401,6 +403,39 @@ TensorRT 执行路径（纯引擎，无需完整检查点）。ControlNet+UNet �
 
 ---
 
+## MultiGPU 节点
+
+ComfyUI 的多 GPU 模型分布（DisTorch / DisTorch2）：带 `device` 参数的加载器，可让模型的一部分（UNet、CLIP、VAE、ControlNet 等）驻留在其他 GPU 或系统内存中，而不是主计算设备。位于 `nodes/multigpu/`。所有节点 ID 均带有 **`hswq_`** 前缀（如 `hswq_DeviceSelectorMultiGPU`、`hswq_UNETLoaderMultiGPU`、`hswq_CheckpointLoaderSimpleDisTorch2MultiGPU`），因此本包可以与原始 `comfyui-multigpu` 包并存安装而不发生 ID 冲突。
+
+### 上游和集成
+
+这些节点源自 **[pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU)**（GPL-3.0，参见 `nodes/multigpu/LICENSE`；最初由 [Alexander Dzhoganov](https://github.com/AlexanderDzhoganov) 创建，由 [pollockjj](https://github.com/pollockjj) 维护）。
+
+**原版不再可用的原因**：上游仓库宣布**不再维护**并将于 **2026 年 9 月 30 日归档**（"不再有任何代码更新或维护者支持"；"对 ComfyUI、ComfyUI-Manager 或其他自定义节点的未来兼容性不再支持"）。该仓库现已归档（最后 push 2026-09-20），**不再支持最新的 ComfyUI 版本**。为了让节点能在当前 ComfyUI 上继续使用，并依据上游许可证（**GPL-3.0**），代码已**集成到本仓库**的 `nodes/multigpu/` 中，**并在此继续开发**（与 Florence-2、CCSR 节点相同的模式，参见各自的 **上游和集成** 节）。
+
+本次集成所做的改动：
+
+- **节点 ID 命名空间化**：所有已注册的节点 ID 加上 `hswq_` 前缀（48 个节点），显示名带上 `[HSWQ]` 后缀。避免与原始 `comfyui-multigpu` 包（注册同名但不带前缀的节点 ID）发生 `class_type` 冲突。
+- `web/docs/` 下的节点文档重命名为 `hswq_<节点ID>.md` 以匹配节点 ID。
+- **许可证**：集成的代码为 **GPL-3.0**（`nodes/multigpu/LICENSE`）。包根仍为 Apache-2.0；GPL-3.0 子树仅适用于 `nodes/multigpu/`。
+
+### 节点参考
+
+详细的节点文档（参数、输入/输出、DisTorch2 分配模式 `bytes` / `ratio` / `fraction`、设备选择器、GGUF/DisTorch2 加载器、WanVideoWrapper 节点等）维护在上游仓库：
+
+- **官方上游文档**：**[pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU)**
+
+以下节点家族已包含（本包中 ID 为 `hswq_<id>`）：
+
+| 家族 | 节点 |
+|------|------|
+| 设备选择 | `DeviceSelectorMultiGPU` |
+| 标准 ComfyUI 加载器 | `CheckpointLoaderSimple`、`CheckpointLoaderAdvanced`、`UNETLoader`、`VAELoader`、`CLIPLoader`、`DualCLIPLoader`、`TripleCLIPLoader`、`QuadrupleCLIPLoader`、`CLIPVisionLoader`、`ControlNetLoader`、`DiffusersLoader`、`DiffControlNetLoader`（以及各自的 `*DisTorch2` 变体） |
+| GGUF 加载器 | `UnetLoaderGGUF`、`UnetLoaderGGUFAdvanced`、`CLIPLoaderGGUF`、`DualCLIPLoaderGGUF`、`TripleCLIPLoaderGGUF`、`QuadrupleCLIPLoaderGGUF`（以及 `DisTorch` 与 `DisTorch2` 变体） |
+| 第三方集成（目标包安装时注册） | LTXVideo、Florence-2、bitsandbytes NF4、x-flux-comfyui、MMAudio、PuLID、WanVideoWrapper、`UNetLoaderLP`、`LoadFluxControlNet` |
+
+---
+
 ## 发布历史
 
 详见 [更新日志](CHANGELOG.md) 获取完整的发布历史。
@@ -413,6 +448,7 @@ TensorRT 执行路径（纯引擎，无需完整检查点）。ControlNet+UNet �
 - ControlAltAI — 参见 **[ControlAltAI 节点](#controlaltai-节点)**（上游 MIT）
 - CCSR 节点源自 [kijai/ComfyUI-CCSR](https://github.com/kijai/ComfyUI-CCSR)；在此扩展了最新 ComfyUI 和 Python 3.13 支持，然后集成到 `nodes/CCSR/` 下（参见上方 **上游和集成**）
 - Use Everywhere 节点源自 [chrisgoringe/cg-use-everywhere](https://github.com/chrisgoringe/cg-use-everywhere)（Apache-2.0）；在此扩展了最新 ComfyUI 前端（1.52.7+）兼容性支持，然后集成到 `nodes/everywhere/` 和 `js/everywhere/` 下（参见上方 **[Use Everywhere 节点](#use-everywhere-节点)**）
+- MultiGPU 节点源自 [pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU)（GPL-3.0）；已集成至 `nodes/multigpu/`，并在上游归档后在此继续维护（参见上方 **MultiGPU 节点**）
 
 ## 许可证
 
@@ -422,3 +458,4 @@ TensorRT 执行路径（纯引擎，无需完整检查点）。ControlNet+UNet �
 - `nodes/controlaltai/` 下的 ControlAltAI 代码 — **MIT 许可证**（参见 [ControlAltAI 节点](#controlaltai-节点)）
 - `nodes/CCSR/` 下的 CCSR 代码源自 [kijai/ComfyUI-CCSR](https://github.com/kijai/ComfyUI-CCSR)（基于原始 [csslc/CCSR](https://github.com/csslc/CCSR) 的 Apache-2.0 实现）。
 - `nodes/everywhere/` 与 `js/everywhere/` 下的 Use Everywhere 代码基于 **Apache-2.0 许可证** 从 [chrisgoringe/cg-use-everywhere](https://github.com/chrisgoringe/cg-use-everywhere) 衍生并移植；有关该子树的完整许可证文本，请参阅 `nodes/everywhere/LICENSE`。
+- `nodes/multigpu/` 下的 MultiGPU 代码源自 [pollockjj/ComfyUI-MultiGPU](https://github.com/pollockjj/ComfyUI-MultiGPU)，根据 **GPL-3.0 许可证** 授权；有关该子树的完整许可证文本与版权声明，请参阅 `nodes/multigpu/LICENSE`。
