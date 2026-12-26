@@ -1,0 +1,1111 @@
+"""
+ComfyUI-MultiGPU Wrapper Functions
+All node override/wrapper generation functions consolidated in one location
+"""
+
+import copy
+import hashlib
+import logging
+import os
+from .device_utils import get_device_list
+
+logger = logging.getLogger("MultiGPU")
+
+
+# ============================================================================
+# DISTORCH V2 SAFETENSOR WRAPPERS (DisTorch2 for .safetensors and .gguf)
+# ============================================================================
+
+def _create_distorch_safetensor_v2_override(cls, device_param_name, device_setter_func, apply_device_kwarg_workaround, eject_models_default=True):
+    """Internal factory function creating DisTorch2 override class with parameterized device selection behavior."""
+    from .distorch_2 import register_patched_safetensor_modelpatcher
+    from .model_management_mgpu import force_full_system_cleanup
+    
+    class NodeOverrideDisTorchSafetensorV2(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"][device_param_name] = (devices, {"default": default_device})
+            inputs["optional"]["virtual_vram_gb"] = ("FLOAT", {"default": 4.0, "min": 0.0, "max": 128.0, "step": 0.1})
+            inputs["optional"]["donor_device"] = (devices, {"default": "cpu"})
+            inputs["optional"]["expert_mode_allocations"] = ("STRING", {"multiline": False, "default": ""})
+            inputs["optional"]["eject_models"] = ("BOOLEAN", {"default": eject_models_default})
+            return inputs
+
+        CATEGORY = "multigpu/distorch_2"
+        FUNCTION = "override"
+        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch2)"
+
+        @classmethod
+        def IS_CHANGED(s, *args, virtual_vram_gb=4.0, donor_device="cpu",
+                       expert_mode_allocations="", eject_models=eject_models_default, **kwargs):
+            device_value = kwargs.get(device_param_name)
+            settings_str = f"{device_value}{virtual_vram_gb}{donor_device}{expert_mode_allocations}{eject_models}"
+            current_hash = hashlib.sha256(settings_str.encode()).hexdigest()
+
+            if not hasattr(cls, '_last_hash'):
+                cls._last_hash = current_hash
+                logger.mgpu_mm_log(f"IS_CHANGED first call: {current_hash[:8]}")
+            elif cls._last_hash != current_hash:
+                cls._last_hash = current_hash
+                logger.mgpu_mm_log(f"IS_CHANGED CHANGED: {current_hash[:8]} ← settings changed")
+            return current_hash
+
+        def override(self, *args, virtual_vram_gb=4.0, donor_device="cpu",
+                     expert_mode_allocations="", eject_models=eject_models_default, **kwargs):
+
+            device_value = kwargs.get(device_param_name)
+
+            # Capture the current device at runtime so we can restore it later
+            from . import get_current_device, get_current_text_encoder_device
+            original_device = get_current_device() if device_param_name == "compute_device" else get_current_text_encoder_device()
+
+            import comfy.model_management as mm
+
+            if eject_models:
+                logger.mgpu_mm_log(f"[EJECT_MODELS_SETUP] eject_models=True - marking all loaded models for eviction, device target: {device_value}")
+                ejection_count = 0
+                for i, lm in enumerate(mm.current_loaded_models):
+                    # Set _mgpu_unload_distorch_model=True on all models to force Comfy Core eviction
+                    model_name = type(getattr(lm.model, 'model', lm.model)).__name__ if lm.model else 'Unknown'
+
+                    if hasattr(lm.model, 'model') and lm.model.model is not None:
+                        lm.model.model._mgpu_unload_distorch_model = True
+                        logger.mgpu_mm_log(f"[EJECT_MARKED] Model {i}: {model_name} (id=0x{id(lm):x}) → marked for eviction")
+                        ejection_count += 1
+                    elif lm.model is not None:
+                        lm.model._mgpu_unload_distorch_model = True
+                        logger.mgpu_mm_log(f"[EJECT_MARKED] Model {i}: {model_name} (direct patcher) → marked for eviction")
+                        ejection_count += 1
+
+                logger.mgpu_mm_log(f"[EJECT_MODELS_SETUP_COMPLETE] Marked {ejection_count} models for Comfy Core eviction during load_models_gpu")
+            else:
+                logger.mgpu_mm_log(f"[EJECT_MODELS_SETUP] eject_models=False - loading without eviction")
+
+            if device_value is not None:
+                device_setter_func(device_value)
+
+            # Strip MultiGPU-specific parameters before calling original function (REMOVE eject_models, eject_models and virtual_vram_gb since we handle them above)
+            clean_kwargs = {k: v for k, v in kwargs.items()
+                           if k not in [device_param_name, 'virtual_vram_gb',
+                                        'donor_device', 'expert_mode_allocations',
+                                        'eject_models']}
+            
+            if apply_device_kwarg_workaround:
+                clean_kwargs['device'] = 'default'
+
+            register_patched_safetensor_modelpatcher()
+
+            # For CLIP loaders, preserve spiece_model from checkpoint before loading
+            # This is needed because bfloat16 conversion may skip non-float tensors
+            spiece_model_preserved = None
+            if device_param_name == "device":  # CLIP loader
+                try:
+                    import comfy.utils
+                    import folder_paths
+                    # Try to extract clip_name from args or kwargs, then get full path
+                    clip_name = None
+                    if args and len(args) > 0:
+                        clip_name = args[0]
+                    elif 'clip_name' in clean_kwargs:
+                        clip_name = clean_kwargs['clip_name']
+                    
+                    if clip_name:
+                        try:
+                            # Use the same method as nodes.py to get full path
+                            clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+                        except Exception:
+                            # Fallback: try to find in clip folder
+                            try:
+                                clip_path = folder_paths.get_full_path_or_raise("clip", clip_name)
+                            except Exception:
+                                clip_path = None
+                        
+                        if clip_path and os.path.exists(clip_path):
+                            # Load checkpoint to extract spiece_model before bfloat16 conversion
+                            checkpoint_data = comfy.utils.load_torch_file(clip_path, safe_load=True)
+                            if isinstance(checkpoint_data, dict) and "spiece_model" in checkpoint_data:
+                                spiece_model_preserved = checkpoint_data["spiece_model"]
+                                logger.info(f"[MultiGPU] Preserved spiece_model from checkpoint: {clip_path}")
+                except Exception as e:
+                    logger.debug(f"[MultiGPU] Could not preserve spiece_model: {e}")
+
+            vram_string = ""
+            if virtual_vram_gb > 0:
+                vram_string = f"{device_value};{virtual_vram_gb};{donor_device}"
+            elif expert_mode_allocations:
+                vram_string = device_value
+
+            full_allocation = f"{expert_mode_allocations}#{vram_string}" if expert_mode_allocations or vram_string else ""
+            
+            fn = getattr(super(), cls.FUNCTION)
+            try:
+                out = fn(*args, **clean_kwargs)
+            except ValueError as e:
+                # Handle "invalid tokenizer" error for WAN CLIP with missing spiece_model
+                # Only handle this specific error and only for CLIP loaders
+                if "invalid tokenizer" in str(e) and device_param_name == "device":
+                    # Try to get spiece_model if not already preserved
+                    if spiece_model_preserved is None:
+                        try:
+                            import comfy.utils
+                            import folder_paths
+                            clip_name = None
+                            if args and len(args) > 0:
+                                clip_name = args[0]
+                            elif 'clip_name' in clean_kwargs:
+                                clip_name = clean_kwargs['clip_name']
+                            
+                            if clip_name:
+                                try:
+                                    clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+                                except Exception:
+                                    try:
+                                        clip_path = folder_paths.get_full_path_or_raise("clip", clip_name)
+                                    except Exception:
+                                        clip_path = None
+                                
+                                if clip_path and os.path.exists(clip_path):
+                                    checkpoint_data = comfy.utils.load_torch_file(clip_path, safe_load=True)
+                                    if isinstance(checkpoint_data, dict) and "spiece_model" in checkpoint_data:
+                                        spiece_model_preserved = checkpoint_data["spiece_model"]
+                                        logger.info(f"[MultiGPU] Retrieved spiece_model from checkpoint on error: {clip_path}")
+                        except Exception as e2:
+                            logger.debug(f"[MultiGPU] Could not retrieve spiece_model on error: {e2}")
+                    
+                    if spiece_model_preserved is not None:
+                        logger.warning(f"[MultiGPU] Tokenizer error detected, attempting to fix with preserved spiece_model")
+                        # Temporarily patch load_clip only for this retry attempt
+                        # Use try-finally to ensure original function is always restored
+                        import comfy.sd
+                        original_load_clip = comfy.sd.load_clip
+                        
+                        def patched_load_clip(ckpt_paths, embedding_directory=None, clip_type=None, model_options=None):
+                            if model_options is None:
+                                model_options = {}
+                            # Load checkpoint and inject spiece_model if missing
+                            clip_data = []
+                            for p in ckpt_paths:
+                                data = comfy.utils.load_torch_file(p, safe_load=True)
+                                if isinstance(data, dict) and "spiece_model" not in data and spiece_model_preserved is not None:
+                                    data["spiece_model"] = spiece_model_preserved
+                                clip_data.append(data)
+                            return comfy.sd.load_text_encoder_state_dicts(clip_data, embedding_directory=embedding_directory, clip_type=clip_type, model_options=model_options)
+                        
+                        # Patch only for this retry
+                        comfy.sd.load_clip = patched_load_clip
+                        try:
+                            # Retry the original function call
+                            out = fn(*args, **clean_kwargs)
+                        finally:
+                            # Always restore original function to avoid affecting other operations
+                            comfy.sd.load_clip = original_load_clip
+                    else:
+                        # Re-raise if we couldn't get spiece_model
+                        raise
+                else:
+                    # Re-raise if not the specific error we're handling
+                    raise
+            
+            model_to_check = None
+            if hasattr(out[0], 'model'):
+                model_to_check = out[0]
+            elif hasattr(out[0], 'patcher') and hasattr(out[0].patcher, 'model'):
+                model_to_check = out[0].patcher
+
+            if model_to_check and full_allocation:
+                inner_model = model_to_check.model
+                inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+
+            logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
+
+            try:
+                return out
+            finally:
+                # Restore the device that was in use when the override started
+                device_setter_func(original_device)
+
+    return NodeOverrideDisTorchSafetensorV2
+
+
+def override_class_with_distorch_safetensor_v2(cls):
+    """DisTorch 2.0 wrapper for safetensor UNet/VAE models"""
+    from . import set_current_device
+    return _create_distorch_safetensor_v2_override(
+        cls,
+        device_param_name="compute_device",
+        device_setter_func=set_current_device,
+        apply_device_kwarg_workaround=False
+    )
+
+
+def override_class_with_distorch_safetensor_v2_clip(cls):
+    """DisTorch 2.0 wrapper for safetensor CLIP models (with device kwarg workaround)"""
+    from . import set_current_text_encoder_device
+    return _create_distorch_safetensor_v2_override(
+        cls,
+        device_param_name="device",
+        device_setter_func=set_current_text_encoder_device,
+        apply_device_kwarg_workaround=True,
+        eject_models_default=False  # CLIP defaults to False
+    )
+
+
+def override_class_with_distorch_safetensor_v2_clip_no_device(cls):
+    """DisTorch 2.0 wrapper for safetensor Triple/Quad CLIP models (no device kwarg workaround)"""
+    from . import set_current_text_encoder_device
+    return _create_distorch_safetensor_v2_override(
+        cls,
+        device_param_name="device",
+        device_setter_func=set_current_text_encoder_device,
+        apply_device_kwarg_workaround=False,
+        eject_models_default=False  # CLIP defaults to False
+    )
+
+
+# ============================================================================
+# DISTORCH V1 LEGACY WRAPPERS (Rewritten to call V2 backend)
+# ============================================================================
+
+def override_class_with_distorch_gguf(cls):
+    """DisTorch V1 Legacy wrapper - maintains V1 UI but calls V2 backend"""
+    from . import set_current_device, get_current_device
+    from .distorch_2 import register_patched_safetensor_modelpatcher
+    
+    class NodeOverrideDisTorchGGUFLegacy(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            inputs["optional"]["virtual_vram_gb"] = ("FLOAT", {"default": 4.0, "min": 0.0, "max": 24.0, "step": 0.1})
+            inputs["optional"]["use_other_vram"] = ("BOOLEAN", {"default": False})
+            inputs["optional"]["expert_mode_allocations"] = ("STRING", {"multiline": False, "default": ""})
+            return inputs
+
+        CATEGORY = "multigpu/legacy"
+        FUNCTION = "override"
+        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (Legacy)"
+
+        def override(self, *args, device=None, expert_mode_allocations="", use_other_vram=False, virtual_vram_gb=0.0, **kwargs):
+            # Capture and restore the current device to avoid leaking global state
+            original_device = get_current_device()
+            if device is not None:
+                set_current_device(device)
+            
+            # Strip MultiGPU-specific parameters before calling original function
+            clean_kwargs = {k: v for k, v in kwargs.items() 
+                           if k not in ['device', 'virtual_vram_gb', 'use_other_vram', 
+                                        'expert_mode_allocations']}
+            
+            register_patched_safetensor_modelpatcher()
+            
+            vram_string = ""
+            if virtual_vram_gb > 0:
+                if use_other_vram:
+                    available_devices = [d for d in get_device_list() if d != "cpu"]
+                    other_devices = [d for d in available_devices if d != device]
+                    other_devices.sort(key=lambda x: int(x.split(':')[1] if ':' in x else x[-1]), reverse=False)
+                    device_string = ','.join(other_devices + ['cpu'])
+                    vram_string = f"{device};{virtual_vram_gb};{device_string}"
+                else:
+                    vram_string = f"{device};{virtual_vram_gb};cpu"
+
+            full_allocation = f"{expert_mode_allocations}#{vram_string}" if expert_mode_allocations or vram_string else ""
+            
+            fn = getattr(super(), cls.FUNCTION)
+            out = fn(*args, **clean_kwargs)
+
+            model_to_check = None
+            if hasattr(out[0], 'model'):
+                model_to_check = out[0]
+            elif hasattr(out[0], 'patcher') and hasattr(out[0].patcher, 'model'):
+                model_to_check = out[0].patcher
+            
+            if model_to_check and full_allocation:
+                inner_model = model_to_check.model
+                inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+            try:
+                return out
+            finally:
+                set_current_device(original_device)
+
+    return NodeOverrideDisTorchGGUFLegacy
+
+
+def override_class_with_distorch_gguf_v2(cls):
+    """DisTorch V2 wrapper for GGUF models"""
+    from . import set_current_device, get_current_device
+    from .distorch_2 import register_patched_safetensor_modelpatcher
+    
+    class NodeOverrideDisTorchGGUFv2(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            compute_device = devices[1] if len(devices) > 1 else devices[0]
+            
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["compute_device"] = (devices, {"default": compute_device})
+            inputs["optional"]["virtual_vram_gb"] = ("FLOAT", {"default": 4.0, "min": 0.0, "max": 128.0, "step": 0.1})
+            inputs["optional"]["donor_device"] = (devices, {"default": "cpu"})
+            inputs["optional"]["expert_mode_allocations"] = ("STRING", {"multiline": False, "default": ""})
+            return inputs
+
+        CATEGORY = "multigpu/distorch_2"
+        FUNCTION = "override"
+        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch2)"
+
+        def override(self, *args, compute_device=None, virtual_vram_gb=4.0, donor_device="cpu", expert_mode_allocations="", **kwargs):
+            original_device = get_current_device()
+            if compute_device is not None:
+                set_current_device(compute_device)
+            
+            # Strip MultiGPU-specific parameters before calling original function
+            clean_kwargs = {k: v for k, v in kwargs.items() 
+                           if k not in ['compute_device', 'virtual_vram_gb', 
+                                        'donor_device', 'expert_mode_allocations']}
+            
+            register_patched_safetensor_modelpatcher()
+            
+            vram_string = ""
+            if virtual_vram_gb > 0:
+                vram_string = f"{compute_device};{virtual_vram_gb};{donor_device}"
+            elif expert_mode_allocations:
+                vram_string = compute_device
+
+            full_allocation = f"{expert_mode_allocations}#{vram_string}" if expert_mode_allocations or vram_string else ""
+            
+            logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
+            
+            fn = getattr(super(), cls.FUNCTION)
+            out = fn(*args, **clean_kwargs)
+            
+            model_to_check = None
+            if hasattr(out[0], 'model'):
+                model_to_check = out[0]
+            elif hasattr(out[0], 'patcher') and hasattr(out[0].patcher, 'model'):
+                model_to_check = out[0].patcher
+            
+            if model_to_check and full_allocation:
+                inner_model = model_to_check.model
+                inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+            try:
+                return out
+            finally:
+                set_current_device(original_device)
+
+    return NodeOverrideDisTorchGGUFv2
+
+
+def override_class_with_distorch_clip(cls):
+    """DisTorch V1 wrapper for CLIP models - calls V2 backend"""
+    from . import set_current_text_encoder_device, get_current_text_encoder_device
+    from .distorch_2 import register_patched_safetensor_modelpatcher
+    
+    class NodeOverrideDisTorchClip(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            inputs["optional"]["virtual_vram_gb"] = ("FLOAT", {"default": 4.0, "min": 0.0, "max": 24.0, "step": 0.1})
+            inputs["optional"]["use_other_vram"] = ("BOOLEAN", {"default": False})
+            inputs["optional"]["expert_mode_allocations"] = ("STRING", {"multiline": False, "default": ""})
+            return inputs
+
+        CATEGORY = "multigpu"
+        FUNCTION = "override"
+        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch)"
+
+        def override(self, *args, device=None, expert_mode_allocations="", use_other_vram=False, virtual_vram_gb=0.0, **kwargs):
+            original_text_device = get_current_text_encoder_device()
+            if device is not None:
+                set_current_text_encoder_device(device)
+            
+            # Strip MultiGPU-specific parameters before calling original function
+            clean_kwargs = {k: v for k, v in kwargs.items() 
+                           if k not in ['device', 'virtual_vram_gb', 'use_other_vram', 
+                                        'expert_mode_allocations']}
+            
+            register_patched_safetensor_modelpatcher()
+            
+            vram_string = ""
+            if virtual_vram_gb > 0:
+                if use_other_vram:
+                    available_devices = [d for d in get_device_list() if d != "cpu"]
+                    other_devices = [d for d in available_devices if d != device]
+                    other_devices.sort(key=lambda x: int(x.split(':')[1] if ':' in x else x[-1]), reverse=False)
+                    device_string = ','.join(other_devices + ['cpu'])
+                    vram_string = f"{device};{virtual_vram_gb};{device_string}"
+                else:
+                    vram_string = f"{device};{virtual_vram_gb};cpu"
+
+            full_allocation = f"{expert_mode_allocations}#{vram_string}" if expert_mode_allocations or vram_string else ""
+            
+            fn = getattr(super(), cls.FUNCTION)
+            out = fn(*args, **clean_kwargs)
+            
+            model_to_check = None
+            if hasattr(out[0], 'model'):
+                model_to_check = out[0]
+            elif hasattr(out[0], 'patcher') and hasattr(out[0].patcher, 'model'):
+                model_to_check = out[0].patcher
+            
+            if model_to_check and full_allocation:
+                inner_model = model_to_check.model
+                inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+            try:
+                return out
+            finally:
+                set_current_text_encoder_device(original_text_device)
+
+    return NodeOverrideDisTorchClip
+
+
+def override_class_with_distorch_clip_no_device(cls):
+    """DisTorch V1 wrapper for Triple/Quad CLIP models - calls V2 backend"""
+    from . import set_current_text_encoder_device, get_current_text_encoder_device
+    from .distorch_2 import register_patched_safetensor_modelpatcher
+    
+    class NodeOverrideDisTorchClipNoDevice(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            inputs["optional"]["virtual_vram_gb"] = ("FLOAT", {"default": 4.0, "min": 0.0, "max": 24.0, "step": 0.1})
+            inputs["optional"]["use_other_vram"] = ("BOOLEAN", {"default": False})
+            inputs["optional"]["expert_mode_allocations"] = ("STRING", {"multiline": False, "default": ""})
+            return inputs
+
+        CATEGORY = "multigpu"
+        FUNCTION = "override"
+        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch)"
+
+        def override(self, *args, device=None, expert_mode_allocations="", use_other_vram=False, virtual_vram_gb=0.0, **kwargs):
+            original_text_device = get_current_text_encoder_device()
+            if device is not None:
+                set_current_text_encoder_device(device)
+            
+            # Strip MultiGPU-specific parameters before calling original function
+            clean_kwargs = {k: v for k, v in kwargs.items() 
+                           if k not in ['device', 'virtual_vram_gb', 'use_other_vram', 
+                                        'expert_mode_allocations']}
+            
+            register_patched_safetensor_modelpatcher()
+            
+            vram_string = ""
+            if virtual_vram_gb > 0:
+                if use_other_vram:
+                    available_devices = [d for d in get_device_list() if d != "cpu"]
+                    other_devices = [d for d in available_devices if d != device]
+                    other_devices.sort(key=lambda x: int(x.split(':')[1] if ':' in x else x[-1]), reverse=False)
+                    device_string = ','.join(other_devices + ['cpu'])
+                    vram_string = f"{device};{virtual_vram_gb};{device_string}"
+                else:
+                    vram_string = f"{device};{virtual_vram_gb};cpu"
+
+            full_allocation = f"{expert_mode_allocations}#{vram_string}" if expert_mode_allocations or vram_string else ""
+            
+            fn = getattr(super(), cls.FUNCTION)
+            out = fn(*args, **clean_kwargs)
+            
+            model_to_check = None
+            if hasattr(out[0], 'model'):
+                model_to_check = out[0]
+            elif hasattr(out[0], 'patcher') and hasattr(out[0].patcher, 'model'):
+                model_to_check = out[0].patcher
+            
+            if model_to_check and full_allocation:
+                inner_model = model_to_check.model
+                inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+            try:
+                return out
+            finally:
+                set_current_text_encoder_device(original_text_device)
+
+    return NodeOverrideDisTorchClipNoDevice
+
+
+# Backward compatibility alias
+override_class_with_distorch = override_class_with_distorch_gguf
+
+
+# ============================================================================
+# STANDARD MULTIGPU WRAPPERS (Device selection without DisTorch)
+# ============================================================================
+
+def override_class(cls):
+    """Standard MultiGPU device override for UNet/VAE models"""
+    from . import set_current_device, get_current_device
+    
+    class NodeOverride(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            return inputs
+
+        CATEGORY = "multigpu"
+        FUNCTION = "override"
+
+        def override(self, *args, device=None, **kwargs):
+            original_device = get_current_device()
+            if device is not None:
+                set_current_device(device)
+            fn = getattr(super(), cls.FUNCTION)
+            out = fn(*args, **kwargs)
+            try:
+                return out
+            finally:
+                set_current_device(original_device)
+
+    return NodeOverride
+
+def override_class_offload(cls):
+    """Standard MultiGPU device override for UNet/VAE models"""
+    from . import set_current_device, set_current_unet_offload_device, get_current_device, get_current_unet_offload_device
+    
+    class NodeOverride(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            inputs["optional"]["offload_device"] = (devices, {"default": "cpu"})
+            return inputs
+
+        CATEGORY = "multigpu"
+        FUNCTION = "override"
+
+        def override(self, *args, device=None, offload_device=None, **kwargs):
+            original_device = get_current_device()
+            original_offload_device = get_current_unet_offload_device()
+            if device is not None:
+                set_current_device(device)
+            if offload_device is not None:
+                set_current_unet_offload_device(offload_device)
+            fn = getattr(super(), cls.FUNCTION)
+            out = fn(*args, **kwargs)
+            try:
+                return out
+            finally:
+                set_current_device(original_device)
+                set_current_unet_offload_device(original_offload_device)
+
+    return NodeOverride
+
+
+
+def override_class_clip(cls):
+    """Standard MultiGPU device override for CLIP models (with device kwarg workaround)"""
+    from . import set_current_text_encoder_device, get_current_text_encoder_device
+    
+    class NodeOverride(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            # Add qwen3 to type options if type exists
+            if "required" in inputs and "type" in inputs["required"]:
+                type_list = list(inputs["required"]["type"][0])
+                if "qwen3" not in type_list:
+                    type_list.append("qwen3")
+                    inputs["required"]["type"] = (type_list,)
+            return inputs
+
+        CATEGORY = "multigpu"
+        FUNCTION = "override"
+
+        def override(self, *args, device=None, **kwargs):
+            original_text_device = get_current_text_encoder_device()
+            if device is not None:
+                set_current_text_encoder_device(device)
+            kwargs['device'] = 'default'
+            
+            # Map qwen3 type to z_image for compatibility
+            if 'type' in kwargs and kwargs.get('type') == 'qwen3':
+                kwargs['type'] = 'z_image'
+            
+            # For CLIP loaders, preserve spiece_model from checkpoint before loading
+            # This is needed because bfloat16 conversion may skip non-float tensors
+            spiece_model_preserved = None
+            vocab_size_detected = None
+
+            try:
+                import comfy.utils
+                import folder_paths
+                # Try to extract clip_name from args or kwargs, then get full path
+                clip_name = None
+                if args and len(args) > 0:
+                    clip_name = args[0]
+                elif 'clip_name' in kwargs:
+                    clip_name = kwargs['clip_name']
+                
+                logger.debug(f"[MultiGPU] override_class_clip: clip_name={clip_name}, args={args}, kwargs keys={list(kwargs.keys())}")
+                if clip_name:
+                    try:
+                        # Use the same method as nodes.py to get full path
+                        clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+                        logger.debug(f"[MultiGPU] Found clip_path in text_encoders: {clip_path}")
+                    except Exception as e_path:
+                        logger.debug(f"[MultiGPU] text_encoders path failed: {e_path}")
+                        # Fallback: try to find in clip folder
+                        try:
+                            clip_path = folder_paths.get_full_path_or_raise("clip", clip_name)
+                            logger.debug(f"[MultiGPU] Found clip_path in clip: {clip_path}")
+                        except Exception as e_path2:
+                            logger.debug(f"[MultiGPU] clip path also failed: {e_path2}")
+                            clip_path = None
+                    
+                    if clip_path and os.path.exists(clip_path):
+                        # Load checkpoint to extract spiece_model and vocab_size before bfloat16 conversion
+                        checkpoint_data = comfy.utils.load_torch_file(clip_path, safe_load=True)
+                        if isinstance(checkpoint_data, dict):
+                            if "spiece_model" in checkpoint_data:
+                                spiece_model_preserved = checkpoint_data["spiece_model"]
+                                logger.info(f"[MultiGPU] Preserved spiece_model from checkpoint: {clip_path}")
+                            else:
+                                logger.debug(f"[MultiGPU] Checkpoint loaded but no spiece_model key found. Keys: {list(checkpoint_data.keys())[:10]}")
+                            
+                            # Detect vocab_size from embed_tokens.weight for Llama-based models (Qwen3-VL-8B, etc.)
+                            embed_key = "model.embed_tokens.weight"
+                            if embed_key in checkpoint_data:
+                                vocab_size_detected = checkpoint_data[embed_key].shape[0]
+                                logger.info(f"[MultiGPU] Detected vocab_size={vocab_size_detected} from checkpoint: {clip_path}")
+                            else:
+                                logger.debug(f"[MultiGPU] No embed_tokens.weight found in checkpoint")
+                        else:
+                            logger.debug(f"[MultiGPU] Checkpoint data is not a dict: {type(checkpoint_data)}")
+                    else:
+                        logger.debug(f"[MultiGPU] clip_path is None or doesn't exist: {clip_path}")
+            except Exception as e:
+                logger.warning(f"[MultiGPU] Could not preserve spiece_model or detect vocab_size: {e}")
+            
+            # Add vocab_size to model_options if detected
+            if vocab_size_detected is not None:
+                if 'model_options' not in kwargs:
+                    kwargs['model_options'] = {}
+                elif kwargs['model_options'] is None:
+                    kwargs['model_options'] = {}
+                if 'vocab_size' not in kwargs['model_options']:
+                    kwargs['model_options']['vocab_size'] = vocab_size_detected
+                    logger.info(f"[MultiGPU] Added vocab_size={vocab_size_detected} to model_options")
+            
+            fn = getattr(super(), cls.FUNCTION)
+            try:
+                out = fn(*args, **kwargs)
+            except (ValueError, RuntimeError) as e:
+                # Handle "invalid tokenizer" error for WAN CLIP with missing spiece_model
+                # Handle vocab_size mismatch error for Llama-based models (Qwen3-VL-8B, etc.)
+                # Only handle this specific error and only for CLIP loaders
+                error_msg = str(e)
+                logger.info(f"[MultiGPU] Caught ValueError/RuntimeError in override_class_clip: {error_msg}")
+                
+                # Handle vocab_size mismatch (e.g., Qwen3-VL-8B with vocab_size 151936)
+                if "size mismatch" in error_msg and ("embed_tokens.weight" in error_msg or "mlp.gate_proj.weight" in error_msg):
+                    logger.info(f"[MultiGPU] Vocab size mismatch detected, vocab_size_detected={vocab_size_detected}")
+                    if vocab_size_detected is not None:
+                        # Retry with vocab_size in model_options
+                        clean_kwargs = copy.deepcopy(kwargs)
+                        if 'model_options' not in clean_kwargs:
+                            clean_kwargs['model_options'] = {}
+                        elif clean_kwargs['model_options'] is None:
+                            clean_kwargs['model_options'] = {}
+                        clean_kwargs['model_options']['vocab_size'] = vocab_size_detected
+                        logger.info(f"[MultiGPU] Retrying with vocab_size={vocab_size_detected} in model_options")
+                        try:
+                            out = fn(*args, **clean_kwargs)
+                        except Exception as retry_e:
+                            logger.error(f"[MultiGPU] Retry with vocab_size failed: {retry_e}")
+                            raise
+                        else:
+                            logger.info(f"[MultiGPU] Successfully loaded with vocab_size={vocab_size_detected}")
+                            return out
+                    else:
+                        logger.warning(f"[MultiGPU] Vocab size mismatch but vocab_size not detected, re-raising")
+                        raise
+                
+                if "invalid tokenizer" in error_msg:
+                    logger.info(f"[MultiGPU] Invalid tokenizer error detected, spiece_model_preserved={spiece_model_preserved is not None}")
+                    # Try to get spiece_model if not already preserved
+                    if spiece_model_preserved is None:
+                        try:
+                            import comfy.utils
+                            import folder_paths
+                            clip_name = None
+                            if args and len(args) > 0:
+                                clip_name = args[0]
+                            elif 'clip_name' in kwargs:
+                                clip_name = kwargs['clip_name']
+                            
+                            logger.debug(f"[MultiGPU] Attempting to retrieve spiece_model, clip_name={clip_name}")
+                            if clip_name:
+                                try:
+                                    clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+                                    logger.debug(f"[MultiGPU] Found clip_path in text_encoders: {clip_path}")
+                                except Exception as e_path:
+                                    logger.debug(f"[MultiGPU] text_encoders path failed: {e_path}")
+                                    try:
+                                        clip_path = folder_paths.get_full_path_or_raise("clip", clip_name)
+                                        logger.debug(f"[MultiGPU] Found clip_path in clip: {clip_path}")
+                                    except Exception as e_path2:
+                                        logger.debug(f"[MultiGPU] clip path also failed: {e_path2}")
+                                        clip_path = None
+                                
+                                if clip_path and os.path.exists(clip_path):
+                                    logger.debug(f"[MultiGPU] Loading checkpoint from: {clip_path}")
+                                    checkpoint_data = comfy.utils.load_torch_file(clip_path, safe_load=True)
+                                    if isinstance(checkpoint_data, dict):
+                                        if "spiece_model" in checkpoint_data:
+                                            spiece_model_preserved = checkpoint_data["spiece_model"]
+                                            logger.info(f"[MultiGPU] Retrieved spiece_model from checkpoint on error: {clip_path}")
+                                        else:
+                                            logger.warning(f"[MultiGPU] Checkpoint loaded but no spiece_model key found. Attempting to find external spiece.model")
+                                            # Fallback: Look for external spiece.model file
+                                            # Add more variations for WAN/UMT5 models
+                                            possible_files = ["spiece.model", "umt5_spiece.model", "t5xxl_spiece.model", "tokenizer.model", "umt5xxl_spiece.model"]
+                                            
+                                            # Add model-specific filename patterns
+                                            if clip_name:
+                                                base_name = os.path.splitext(os.path.basename(clip_name))[0]
+                                                possible_files.append(f"{base_name}.spiece.model")
+                                                possible_files.append(f"{base_name}.model")
+                                                possible_files.append(f"{base_name}_spiece.model")
+
+                                            external_spiece_path = None
+                                            donor_model_path = None
+                                            
+                                            # 1. Look in the same directory as the model
+                                            model_dir = os.path.dirname(clip_path)
+                                            logger.debug(f"[MultiGPU] Searching in model dir: {model_dir}")
+                                            
+                                            # First pass: Exact matches from possible_files
+                                            for pf in possible_files:
+                                                p = os.path.join(model_dir, pf)
+                                                if os.path.exists(p) and os.path.isfile(p):
+                                                    external_spiece_path = p
+                                                    logger.info(f"[MultiGPU] Found adjacent tokenizer file: {p}")
+                                                    break
+                                            
+                                            # Second pass: Loose search in model directory (any file containing 'spiece' or 'tokenizer')
+                                            if not external_spiece_path:
+                                                try:
+                                                    for file in os.listdir(model_dir):
+                                                        if "spiece" in file.lower() or "tokenizer" in file.lower():
+                                                            p = os.path.join(model_dir, file)
+                                                            if os.path.isfile(p) and p != clip_path: # Avoid self
+                                                                external_spiece_path = p
+                                                                logger.info(f"[MultiGPU] Found likely tokenizer file by name match: {p}")
+                                                                break
+                                                except Exception as e_list:
+                                                    logger.debug(f"[MultiGPU] Error listing dir {model_dir}: {e_list}")
+
+                                            # 2. Look in standard folders if not found
+                                            if not external_spiece_path:
+                                                search_dirs = ["text_encoders", "clip", "LLM"]
+                                                for sd in search_dirs:
+                                                    if external_spiece_path: break
+                                                    logger.debug(f"[MultiGPU] Searching in folder_paths: {sd}")
+                                                    
+                                                    # Try direct file matches first
+                                                    for pf in possible_files:
+                                                        try:
+                                                            # Check full paths first
+                                                            p = folder_paths.get_full_path(sd, pf)
+                                                            if p and os.path.exists(p):
+                                                                external_spiece_path = p
+                                                                logger.info(f"[MultiGPU] Found tokenizer in {sd}: {p}")
+                                                                break
+                                                        except:
+                                                            pass
+                                                    
+                                                    # If not found, look for files inside subdirectories of these roots
+                                                    if not external_spiece_path:
+                                                        try:
+                                                            # Get list of files in the directory and check if any match our targets
+                                                            roots = folder_paths.get_folder_paths(sd)
+                                                            if roots:
+                                                                for root in roots:
+                                                                    if external_spiece_path: break
+                                                                    if not os.path.exists(root): continue
+                                                                    for root_path, dirs, files in os.walk(root):
+                                                                        for file in files:
+                                                                            if file in possible_files:
+                                                                                external_spiece_path = os.path.join(root_path, file)
+                                                                                logger.info(f"[MultiGPU] Found tokenizer via walk in {sd}: {external_spiece_path}")
+                                                                                break
+                                                                            # Also check for loose matches in subdirs
+                                                                            if "spiece" in file.lower() and file.endswith(".model"):
+                                                                                 external_spiece_path = os.path.join(root_path, file)
+                                                                                 logger.info(f"[MultiGPU] Found tokenizer via loose match in {sd}: {external_spiece_path}")
+                                                                                 break
+
+                                                                        if external_spiece_path: break
+                                                        except Exception as e_walk:
+                                                            logger.debug(f"[MultiGPU] Error walking {sd}: {e_walk}")
+
+                                            # 3. [NEW] Try to find a donor model (other safetensors/pt files) to borrow tokenizer from
+                                            if not external_spiece_path:
+                                                logger.info(f"[MultiGPU] No external tokenizer found. Looking for a donor model in {model_dir}")
+                                                try:
+                                                    candidates = []
+                                                    for file in os.listdir(model_dir):
+                                                        if (file.endswith(".safetensors") or file.endswith(".pt")) and os.path.join(model_dir, file) != clip_path:
+                                                            # Prioritize files with "umt5", "xxl", "fp16", "fp8" in name
+                                                            score = 0
+                                                            lower_file = file.lower()
+                                                            if "umt5" in lower_file: score += 2
+                                                            if "xxl" in lower_file: score += 1
+                                                            if "fp16" in lower_file: score += 1
+                                                            if "fp8" in lower_file: score += 1
+                                                            if score > 0:
+                                                                candidates.append((score, os.path.join(model_dir, file)))
+                                                    
+                                                    # Sort candidates by score desc
+                                                    candidates.sort(key=lambda x: x[0], reverse=True)
+                                                    
+                                                    for score, p in candidates:
+                                                        logger.info(f"[MultiGPU] Attempting to borrow tokenizer from donor: {p}")
+                                                        try:
+                                                            # Load only the keys to check if spiece_model exists (optimization)
+                                                            # But comfy.utils.load_torch_file loads everything.
+                                                            # We'll just load and check.
+                                                            donor_data = comfy.utils.load_torch_file(p, safe_load=True)
+                                                            if isinstance(donor_data, dict) and "spiece_model" in donor_data:
+                                                                spiece_model_preserved = donor_data["spiece_model"]
+                                                                logger.info(f"[MultiGPU] Successfully borrowed spiece_model from donor: {p}")
+                                                                break
+                                                        except Exception as e_donor:
+                                                            logger.debug(f"[MultiGPU] Failed to load donor {p}: {e_donor}")
+                                                            continue
+                                                except Exception as e_find_donor:
+                                                    logger.warning(f"[MultiGPU] Error searching for donor models: {e_find_donor}")
+
+                                            if external_spiece_path and spiece_model_preserved is None:
+                                                logger.info(f"[MultiGPU] Found external tokenizer file: {external_spiece_path}")
+                                                logger.info(f"[MultiGPU] Found external tokenizer file: {external_spiece_path}")
+                                                try:
+                                                    # Read binary content
+                                                    with open(external_spiece_path, "rb") as f:
+                                                        # If it's a torch file, load it properly, otherwise read bytes
+                                                        if external_spiece_path.endswith(".pt") or external_spiece_path.endswith(".safetensors"):
+                                                            ext_data = comfy.utils.load_torch_file(external_spiece_path, safe_load=True)
+                                                            if "spiece_model" in ext_data:
+                                                                spiece_model_preserved = ext_data["spiece_model"]
+                                                            else:
+                                                                # Maybe the file itself is the spiece model (unlikely for pt/safetensors but possible)
+                                                                pass
+                                                        else:
+                                                            spiece_model_preserved = f.read()
+                                                    if spiece_model_preserved is not None:
+                                                        logger.info(f"[MultiGPU] Successfully loaded external spiece.model")
+                                                except Exception as e_read:
+                                                    logger.error(f"[MultiGPU] Failed to read external spiece.model: {e_read}")
+                                            else:
+                                                logger.warning("[MultiGPU] Could not find any external spiece.model file")
+                                    else:
+                                        logger.warning(f"[MultiGPU] Checkpoint data is not a dict: {type(checkpoint_data)}")
+                                else:
+                                    logger.warning(f"[MultiGPU] clip_path is None or doesn't exist: {clip_path}")
+                            else:
+                                logger.warning(f"[MultiGPU] clip_name is None")
+                        except Exception as e2:
+                            logger.warning(f"[MultiGPU] Could not retrieve spiece_model on error: {e2}")
+                    
+                    if spiece_model_preserved is not None:
+                        logger.warning(f"[MultiGPU] Tokenizer error detected, attempting to fix with preserved spiece_model")
+                        # Temporarily patch load_clip only for this retry attempt
+                        # Use try-finally to ensure original function is always restored
+                        import comfy.sd
+                        original_load_clip = comfy.sd.load_clip
+                        
+                        def patched_load_clip(ckpt_paths, embedding_directory=None, clip_type=None, model_options=None):
+                            if model_options is None:
+                                model_options = {}
+                            # Load checkpoint and inject spiece_model if missing
+                            clip_data = []
+                            for p in ckpt_paths:
+                                data = comfy.utils.load_torch_file(p, safe_load=True)
+                                if isinstance(data, dict) and "spiece_model" not in data and spiece_model_preserved is not None:
+                                    data["spiece_model"] = spiece_model_preserved
+                                    logger.debug(f"[MultiGPU] Injected spiece_model into clip_data for: {p}")
+                                clip_data.append(data)
+                            return comfy.sd.load_text_encoder_state_dicts(clip_data, embedding_directory=embedding_directory, clip_type=clip_type, model_options=model_options)
+                        
+                        # Patch only for this retry
+                        comfy.sd.load_clip = patched_load_clip
+                        try:
+                            # Retry the original function call
+                            logger.info(f"[MultiGPU] Retrying load_clip with spiece_model injected")
+                            out = fn(*args, **kwargs)
+                            logger.info(f"[MultiGPU] Retry successful")
+                        finally:
+                            # Always restore original function to avoid affecting other operations
+                            comfy.sd.load_clip = original_load_clip
+                    else:
+                        # Re-raise if we couldn't get spiece_model
+                        logger.error(f"[MultiGPU] Could not get spiece_model, re-raising error")
+                        raise
+                else:
+                    # Re-raise if not the specific error we're handling
+                    logger.debug(f"[MultiGPU] Not an invalid tokenizer error, re-raising")
+                    raise
+            
+            try:
+                return out
+            finally:
+                set_current_text_encoder_device(original_text_device)
+
+    return NodeOverride
+
+
+def override_class_clip_no_device(cls):
+    """Standard MultiGPU device override for Triple/Quad CLIP models (no device kwarg workaround)"""
+    from . import set_current_text_encoder_device, get_current_text_encoder_device
+    
+    class NodeOverride(cls):
+        @classmethod
+        def INPUT_TYPES(s):
+            inputs = copy.deepcopy(cls.INPUT_TYPES())
+            devices = get_device_list()
+            default_device = devices[1] if len(devices) > 1 else devices[0]
+            inputs["optional"] = inputs.get("optional", {})
+            inputs["optional"]["device"] = (devices, {"default": default_device})
+            return inputs
+
+        CATEGORY = "multigpu"
+        FUNCTION = "override"
+
+        def override(self, *args, device=None, **kwargs):
+            original_text_device = get_current_text_encoder_device()
+            if device is not None:
+                set_current_text_encoder_device(device)
+            
+            # For CLIP loaders, preserve spiece_model from checkpoint before loading
+            # This is needed because bfloat16 conversion may skip non-float tensors
+            spiece_model_preserved = None
+            try:
+                import comfy.utils
+                import folder_paths
+                # Try to extract clip_name from args or kwargs, then get full path
+                clip_name = None
+                if args and len(args) > 0:
+                    clip_name = args[0]
+                elif 'clip_name' in kwargs:
+                    clip_name = kwargs['clip_name']
+                
+                if clip_name:
+                    try:
+                        # Use the same method as nodes.py to get full path
+                        clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+                    except Exception:
+                        # Fallback: try to find in clip folder
+                        try:
+                            clip_path = folder_paths.get_full_path_or_raise("clip", clip_name)
+                        except Exception:
+                            clip_path = None
+                    
+                    if clip_path and os.path.exists(clip_path):
+                        # Load checkpoint to extract spiece_model before bfloat16 conversion
+                        checkpoint_data = comfy.utils.load_torch_file(clip_path, safe_load=True)
+                        if isinstance(checkpoint_data, dict) and "spiece_model" in checkpoint_data:
+                            spiece_model_preserved = checkpoint_data["spiece_model"]
+                            logger.info(f"[MultiGPU] Preserved spiece_model from checkpoint: {clip_path}")
+            except Exception as e:
+                logger.debug(f"[MultiGPU] Could not preserve spiece_model: {e}")
+            
+            fn = getattr(super(), cls.FUNCTION)
+            try:
+                out = fn(*args, **kwargs)
+            except ValueError as e:
+                # Handle "invalid tokenizer" error for WAN CLIP with missing spiece_model
+                # Only handle this specific error and only for CLIP loaders
+                if "invalid tokenizer" in str(e):
+                    # Try to get spiece_model if not already preserved
+                    if spiece_model_preserved is None:
+                        try:
+                            import comfy.utils
+                            import folder_paths
+                            clip_name = None
+                            if args and len(args) > 0:
+                                clip_name = args[0]
+                            elif 'clip_name' in kwargs:
+                                clip_name = kwargs['clip_name']
+                            
+                            if clip_name:
+                                try:
+                                    clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+                                except Exception:
+                                    try:
+                                        clip_path = folder_paths.get_full_path_or_raise("clip", clip_name)
+                                    except Exception:
+                                        clip_path = None
+                                
+                                if clip_path and os.path.exists(clip_path):
+                                    checkpoint_data = comfy.utils.load_torch_file(clip_path, safe_load=True)
+                                    if isinstance(checkpoint_data, dict) and "spiece_model" in checkpoint_data:
+                                        spiece_model_preserved = checkpoint_data["spiece_model"]
+                                        logger.info(f"[MultiGPU] Retrieved spiece_model from checkpoint on error: {clip_path}")
+                        except Exception as e2:
+                            logger.debug(f"[MultiGPU] Could not retrieve spiece_model on error: {e2}")
+                    
+                    if spiece_model_preserved is not None:
+                        logger.warning(f"[MultiGPU] Tokenizer error detected, attempting to fix with preserved spiece_model")
+                        # Temporarily patch load_clip only for this retry attempt
+                        # Use try-finally to ensure original function is always restored
+                        spiece_original_load_clip = comfy.sd.load_clip
+                        
+                        def spiece_patched_load_clip(ckpt_paths, embedding_directory=None, clip_type=None, model_options=None):
+                            if model_options is None:
+                                model_options = {}
+                            # Load checkpoint and inject spiece_model if missing
+                            clip_data = []
+                            for p in ckpt_paths:
+                                data = comfy.utils.load_torch_file(p, safe_load=True)
+                                if isinstance(data, dict) and "spiece_model" not in data and spiece_model_preserved is not None:
+                                    data["spiece_model"] = spiece_model_preserved
+                                clip_data.append(data)
+                            return comfy.sd.load_text_encoder_state_dicts(clip_data, embedding_directory=embedding_directory, clip_type=clip_type, model_options=model_options)
+                        
+                        # Patch only for this retry
+                        comfy.sd.load_clip = spiece_patched_load_clip
+                        try:
+                            # Retry the original function call
+                            out = fn(*args, **kwargs)
+                        finally:
+                            # Always restore original function to avoid affecting other operations
+                            comfy.sd.load_clip = spiece_original_load_clip
+                    else:
+                        # Re-raise if we couldn't get spiece_model
+                        raise
+                else:
+                    # Re-raise if not the specific error we're handling
+                    raise
+            
+            finally:
+                if device is not None:
+                    set_current_text_encoder_device(original_text_device)
+            
+            return out
+
+    return NodeOverride

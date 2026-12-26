@@ -40,6 +40,13 @@ from .nodes.CCSR import NODE_CLASS_MAPPINGS as CCSR_NODES, NODE_DISPLAY_NAME_MAP
 from .nodes.resolution_selector import NODE_CLASS_MAPPINGS as RESOLUTION_SELECTOR_NODES, NODE_DISPLAY_NAME_MAPPINGS as RESOLUTION_SELECTOR_NAMES
 from .nodes.everywhere import NODE_CLASS_MAPPINGS as EVERYWHERE_NODES, NODE_DISPLAY_NAME_MAPPINGS as EVERYWHERE_NAMES
 
+try:
+    from .nodes.multigpu import NODE_CLASS_MAPPINGS as MULTIGPU_NODES, NODE_DISPLAY_NAME_MAPPINGS as MULTIGPU_NAMES
+except Exception as _multigpu_exc:  # the rest of the pack must still load
+    logger.warning(f"ComfyUI-NunchakuFluxLoraStacker: MultiGPU nodes skipped: {_multigpu_exc}")
+    MULTIGPU_NODES = {}
+    MULTIGPU_NAMES = {}
+
 # Add version to classes
 if NunchakuFluxLoraStack is not None:
     NunchakuFluxLoraStack.__version__ = __version__
@@ -56,6 +63,8 @@ for node_class in FLORENCE2_NODES.values():
 for node_class in CCSR_NODES.values():
     node_class.__version__ = __version__
 for node_class in EVERYWHERE_NODES.values():
+    node_class.__version__ = __version__
+for node_class in MULTIGPU_NODES.values():
     node_class.__version__ = __version__
 
 # Node mappings
@@ -74,6 +83,7 @@ NODE_CLASS_MAPPINGS = {
     **CCSR_NODES,
     **RESOLUTION_SELECTOR_NODES,
     **EVERYWHERE_NODES,
+    **MULTIGPU_NODES,
 }
 
 # Display name mappings
@@ -92,6 +102,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     **CCSR_NAMES,
     **RESOLUTION_SELECTOR_NAMES,
     **EVERYWHERE_NAMES,
+    **MULTIGPU_NAMES,
 }
 
 # Register JavaScript extensions
