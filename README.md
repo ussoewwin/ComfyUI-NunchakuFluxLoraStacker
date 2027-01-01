@@ -6,6 +6,9 @@
     <td align="center" bgcolor="#e5e7eb" width="88" height="36"><a href="zhmd/README.md"><font color="#4b5563"><b>中文</b></font></a></td>
   </tr>
 </table>
+<p align="center">
+<img src="https://raw.githubusercontent.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/main/image.png" width="512">
+</p>
 
 This repository provides **thirteen custom nodes** for ComfyUI:
 
