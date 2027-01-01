@@ -6,6 +6,9 @@
     <td align="center" bgcolor="#d4465e" width="88" height="36"><font color="#ffffff"><b>中文</b></font></td>
   </tr>
 </table>
+<p align="center">
+<img src="https://raw.githubusercontent.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/main/image.png" width="300">
+</p>
 
 本仓库提供 **十三个** ComfyUI 自定义节点：
 

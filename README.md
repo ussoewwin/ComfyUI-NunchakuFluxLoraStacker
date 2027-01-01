@@ -7,7 +7,7 @@
   </tr>
 </table>
 <p align="center">
-<img src="https://raw.githubusercontent.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/main/image.png" width="512">
+<img src="https://raw.githubusercontent.com/ussoewwin/ComfyUI-NunchakuFluxLoraStacker/main/image.png" width="300">
 </p>
 
 This repository provides **thirteen custom nodes** for ComfyUI:
